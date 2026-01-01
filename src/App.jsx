@@ -31,7 +31,7 @@ import {
   LocateFixed,
   Upload,
   Image as ImageIcon,
-  Archive, // Changed from Package to Archive to avoid conflicts
+  Archive, 
   Settings,
   LogOut,
   ChevronRight,
@@ -73,7 +73,6 @@ try {
     auth = getAuth(app);
     db = getFirestore(app);
     analytics = getAnalytics(app);
-    // auth.languageCode = 'ti'; // Optional: Set SMS language to Tigrinya if supported
 } catch (error) {
     console.error("Firebase initialization failed:", error);
 }
@@ -461,12 +460,10 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
   const [otpStep, setOtpStep] = useState(false); 
   const [otp, setOtp] = useState('');
   const [tempRegData, setTempRegData] = useState(null);
-  const [confirmationResult, setConfirmationResult] = useState(null); // Firebase Auth Result
+  const [confirmationResult, setConfirmationResult] = useState(null); 
 
   const setupRecaptcha = async () => {
     if (!auth) return;
-    
-    // Ensure element exists before initializing
     const container = document.getElementById('recaptcha-container');
     if (!container) return;
 
@@ -474,9 +471,7 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
         if (!window.recaptchaVerifier) {
             window.recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
                 'size': 'invisible',
-                'callback': (response) => {
-                  // reCAPTCHA solved
-                }
+                'callback': (response) => {}
             });
         }
     } catch (e) {
@@ -486,16 +481,11 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
 
   useEffect(() => {
     if (!showLogin && !otpStep) {
-        // Setup Recaptcha when switching to registration view
-        // Small timeout to ensure DOM element exists and avoid rapid re-init
         setTimeout(() => setupRecaptcha(), 500);
     }
     return () => {
-        // Cleanup verifier on unmount to prevent "Auth/internal-error" on re-render
         if (window.recaptchaVerifier) {
-            try {
-                window.recaptchaVerifier.clear();
-            } catch(e) {}
+            try { window.recaptchaVerifier.clear(); } catch(e){}
             window.recaptchaVerifier = null;
         }
     }
@@ -545,24 +535,20 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
     // FORMAT PHONE NUMBER FOR FIREBASE (Must be E.164 format e.g., +251...)
     const phoneNumber = data.phone.startsWith('+') ? data.phone : `+251${data.phone.replace(/^0+/, '')}`;
 
-    // CHECK FOR PREVIEW ENV OR MISSING AUTH
-    // If in blob environment or auth not set up, skip straight to demo mode to avoid crashes
-    if (!auth || window.location.protocol === 'blob:') {
-        console.warn("Skipping Firebase Auth in preview/blob environment.");
+    // Fallback if Firebase isn't initialized at all
+    if (!auth) {
         setTempRegData(data);
         setOtpStep(true);
-        showNotification(`${t('otpSent')} ${phoneNumber} (DEMO MODE)`);
+        showNotification(`${t('otpSent')} ${phoneNumber} (DEMO)`);
         return;
     }
 
     try {
-        if (!window.recaptchaVerifier) {
-           await setupRecaptcha();
-        }
-        
+        if (!window.recaptchaVerifier) await setupRecaptcha();
         const appVerifier = window.recaptchaVerifier;
         if (!appVerifier) throw new Error("Recaptcha not ready");
 
+        // Attempt Real SMS
         const confirmation = await signInWithPhoneNumber(auth, phoneNumber, appVerifier);
         setConfirmationResult(confirmation);
         setTempRegData(data);
@@ -571,10 +557,19 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
     } catch (error) {
         console.error("SMS Error:", error);
         
-        // GRACEFUL FALLBACK FOR PREVIEW ENVIRONMENTS
+        // Only fallback to demo if the real SMS fails (e.g., quota exceeded or unauthorized domain)
+        setConfirmationResult(null);
         setTempRegData(data);
         setOtpStep(true);
-        showNotification(t('demoFallback'));
+        
+        // Show specific error if possible, otherwise generic fallback
+        if (error.code === 'auth/quota-exceeded') {
+            showNotification("SMS Quota Exceeded. Using Demo.");
+        } else if (error.code === 'auth/internal-error') {
+            showNotification(t('demoFallback') + " (Domain not authorized?)");
+        } else {
+            showNotification(t('demoFallback'));
+        }
         
         if (window.recaptchaVerifier) {
              try { window.recaptchaVerifier.clear(); } catch(e){}
@@ -586,7 +581,7 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
   const finalizeRegistration = async (e) => {
     e.preventDefault();
     
-    // MOCK MODE or FALLBACK MODE
+    // MOCK MODE
     if (!confirmationResult) {
         if (otp === '1234') { 
              onRegister(tempRegData);
@@ -599,8 +594,7 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
     // REAL FIREBASE MODE
     try {
         await confirmationResult.confirm(otp);
-        // User is now signed in with Firebase
-        onRegister(tempRegData); // Create local profile with form data
+        onRegister(tempRegData); 
     } catch (error) {
         showNotification(t('otpError'), 'error');
         console.error(error);
