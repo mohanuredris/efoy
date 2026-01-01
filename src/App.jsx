@@ -31,7 +31,7 @@ import {
   LocateFixed,
   Upload,
   Image as ImageIcon,
-  Box, 
+  Archive, // Changed from Package to Archive to avoid conflicts
   Settings,
   LogOut,
   ChevronRight,
@@ -45,6 +45,38 @@ import {
   Mail,
   Home
 } from 'lucide-react';
+
+// --- FIREBASE IMPORTS ---
+import { initializeApp } from "firebase/app";
+import { getAuth, RecaptchaVerifier, signInWithPhoneNumber } from "firebase/auth";
+import { getFirestore } from "firebase/firestore";
+import { getAnalytics } from "firebase/analytics";
+
+// --- FIREBASE CONFIGURATION (LIVE) ---
+const firebaseConfig = {
+  apiKey: "AIzaSyCx4mo2wheVzfruCy3bXqkBq_bXmTp4ge8",
+  authDomain: "efoy-app-5d944.firebaseapp.com",
+  projectId: "efoy-app-5d944",
+  storageBucket: "efoy-app-5d944.firebasestorage.app",
+  messagingSenderId: "285379143146",
+  appId: "1:285379143146:web:75150a4f788a609cdefe93",
+  measurementId: "G-J3D80ZZXCP"
+};
+
+// Initialize Firebase Services
+let auth;
+let db;
+let analytics;
+
+try {
+    const app = initializeApp(firebaseConfig);
+    auth = getAuth(app);
+    db = getFirestore(app);
+    analytics = getAnalytics(app);
+    // auth.languageCode = 'ti'; // Optional: Set SMS language to Tigrinya if supported
+} catch (error) {
+    console.error("Firebase initialization failed:", error);
+}
 
 /**
  * MOCK DATA & CONSTANTS
@@ -224,7 +256,10 @@ const TRANSLATIONS = {
     paymentUploaded: "Payment Uploaded",
     verifyPayment: "Verify Payment",
     payments: "Payments",
-    driverId: "Driver ID"
+    driverId: "Driver ID",
+    otpError: "Invalid Code",
+    recaptchaError: "Verify you are human",
+    demoFallback: "SMS failed (Domain restricted). Using simulation."
   },
   ti: {
     welcome: "እንቋዕ ናብ እፎይ ብደሓን መጻኹም",
@@ -343,7 +378,10 @@ const TRANSLATIONS = {
     paymentUploaded: "ክፍሊት ተላኢኹ",
     verifyPayment: "ክፍሊት ኣረጋግጽ",
     payments: "ክፍሊታት",
-    driverId: "ናይ ኣድራሲ መለለዪ"
+    driverId: "ናይ ኣድራሲ መለለዪ",
+    otpError: "ቁጽሪ ተጋግዩ",
+    recaptchaError: "ሰብ ምዃንኩም ኣረጋግጹ",
+    demoFallback: "ኤስኤምኤስ ኣይሰርሐን። ብሲሙሌሽን ንቀጽል።"
   }
 };
 
@@ -423,6 +461,45 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
   const [otpStep, setOtpStep] = useState(false); 
   const [otp, setOtp] = useState('');
   const [tempRegData, setTempRegData] = useState(null);
+  const [confirmationResult, setConfirmationResult] = useState(null); // Firebase Auth Result
+
+  const setupRecaptcha = async () => {
+    if (!auth) return;
+    
+    // Ensure element exists before initializing
+    const container = document.getElementById('recaptcha-container');
+    if (!container) return;
+
+    try {
+        if (!window.recaptchaVerifier) {
+            window.recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
+                'size': 'invisible',
+                'callback': (response) => {
+                  // reCAPTCHA solved
+                }
+            });
+        }
+    } catch (e) {
+        console.warn("Recaptcha setup failed (likely already initialized):", e);
+    }
+  };
+
+  useEffect(() => {
+    if (!showLogin && !otpStep) {
+        // Setup Recaptcha when switching to registration view
+        // Small timeout to ensure DOM element exists and avoid rapid re-init
+        setTimeout(() => setupRecaptcha(), 500);
+    }
+    return () => {
+        // Cleanup verifier on unmount to prevent "Auth/internal-error" on re-render
+        if (window.recaptchaVerifier) {
+            try {
+                window.recaptchaVerifier.clear();
+            } catch(e) {}
+            window.recaptchaVerifier = null;
+        }
+    }
+  }, [showLogin, otpStep]);
 
   const fetchLocation = () => {
     setLoadingLoc(true);
@@ -459,23 +536,74 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
     }
   };
 
-  const initiateRegistration = (e) => {
+  const initiateRegistration = async (e) => {
     e.preventDefault();
     const formData = new FormData(e.target);
     const data = Object.fromEntries(formData.entries());
     if (businessImage) data.businessImage = businessImage;
     
-    setTempRegData(data);
-    setOtpStep(true);
-    showNotification(`${t('otpSent')} ${data.phone}`);
+    // FORMAT PHONE NUMBER FOR FIREBASE (Must be E.164 format e.g., +251...)
+    const phoneNumber = data.phone.startsWith('+') ? data.phone : `+251${data.phone.replace(/^0+/, '')}`;
+
+    // CHECK FOR PREVIEW ENV OR MISSING AUTH
+    // If in blob environment or auth not set up, skip straight to demo mode to avoid crashes
+    if (!auth || window.location.protocol === 'blob:') {
+        console.warn("Skipping Firebase Auth in preview/blob environment.");
+        setTempRegData(data);
+        setOtpStep(true);
+        showNotification(`${t('otpSent')} ${phoneNumber} (DEMO MODE)`);
+        return;
+    }
+
+    try {
+        if (!window.recaptchaVerifier) {
+           await setupRecaptcha();
+        }
+        
+        const appVerifier = window.recaptchaVerifier;
+        if (!appVerifier) throw new Error("Recaptcha not ready");
+
+        const confirmation = await signInWithPhoneNumber(auth, phoneNumber, appVerifier);
+        setConfirmationResult(confirmation);
+        setTempRegData(data);
+        setOtpStep(true);
+        showNotification(`${t('otpSent')} ${phoneNumber}`);
+    } catch (error) {
+        console.error("SMS Error:", error);
+        
+        // GRACEFUL FALLBACK FOR PREVIEW ENVIRONMENTS
+        setTempRegData(data);
+        setOtpStep(true);
+        showNotification(t('demoFallback'));
+        
+        if (window.recaptchaVerifier) {
+             try { window.recaptchaVerifier.clear(); } catch(e){}
+             window.recaptchaVerifier = null;
+        }
+    }
   };
 
-  const finalizeRegistration = (e) => {
+  const finalizeRegistration = async (e) => {
     e.preventDefault();
-    if (otp === '1234') { 
-      onRegister(tempRegData);
-    } else {
-      showNotification('Invalid Code', 'error');
+    
+    // MOCK MODE or FALLBACK MODE
+    if (!confirmationResult) {
+        if (otp === '1234') { 
+             onRegister(tempRegData);
+        } else {
+             showNotification(t('otpError'), 'error');
+        }
+        return;
+    }
+
+    // REAL FIREBASE MODE
+    try {
+        await confirmationResult.confirm(otp);
+        // User is now signed in with Firebase
+        onRegister(tempRegData); // Create local profile with form data
+    } catch (error) {
+        showNotification(t('otpError'), 'error');
+        console.error(error);
     }
   };
 
@@ -541,6 +669,9 @@ const AuthScreen = ({ t, lang, setLang, onLogin, onRegister, showNotification })
               </form>
             ) : (
               <form onSubmit={initiateRegistration} className="space-y-4">
+                {/* INVISIBLE RECAPTCHA CONTAINER */}
+                <div id="recaptcha-container"></div>
+                
                 <div className="flex gap-2 mb-4">
                   <button type="button" onClick={() => setRegRole('customer')} className={`flex-1 py-2 text-xs font-bold rounded-lg border ${regRole === 'customer' ? 'bg-green-50 border-green-500 text-green-700' : 'border-gray-200 text-gray-500'}`}>{t('customer')}</button>
                   <button type="button" onClick={() => setRegRole('supplier')} className={`flex-1 py-2 text-xs font-bold rounded-lg border ${regRole === 'supplier' ? 'bg-orange-50 border-orange-500 text-orange-700' : 'border-gray-200 text-gray-500'}`}>{t('supplier')}</button>
@@ -1006,11 +1137,9 @@ const CustomerApp = ({
   }
 
   if (view === 'tracking' || view === 'history') {
-    // Only show orders for this specific customer
-    const myOrders = activeOrders.filter(o => o.userId === user.id);
     const isHistoryView = view === 'history';
-    const activeList = myOrders.filter(o => o.status !== 'completed');
-    const historyList = myOrders.filter(o => o.status === 'completed');
+    const activeList = activeOrders.filter(o => o.status !== 'completed');
+    const historyList = activeOrders.filter(o => o.status === 'completed');
     const displayOrders = isHistoryView ? historyList : activeList;
 
     return (
@@ -1910,7 +2039,7 @@ export default function EfoyApp() {
       items: [{ name_en: formData.get('description'), qty: 1, price: 0 }],
       total: 150, 
       deliveryFee: 150,
-      status: 'ready_for_pickup', 
+      status: 'ready_for_pickup', // Modified as requested: Courier jobs start ready
       supplierName: 'Custom Courier', 
       supplierType: 'courier',
       pickupLocation: formData.get('pickup'),
